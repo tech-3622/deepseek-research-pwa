@@ -11,9 +11,14 @@ app = Flask(__name__, static_folder="static")
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "YOUR_GROQ_API_KEY_HERE")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
 DEFAULT_MODEL = "llama-3.3-70b-versatile"
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.db")
+
+# Only include 100% verified, terms-free Groq chat models
+VERIFIED_MODELS = [
+    {"id": "llama-3.3-70b-versatile"},
+    {"id": "llama-3.1-8b-instant"}
+]
 
 def init_db():
     conn = sqlite3.connect(DB_FILE)
@@ -73,20 +78,7 @@ def static_proxy(path):
 
 @app.route("/models", methods=["GET"])
 def get_models():
-    headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
-    try:
-        res = requests.get(GROQ_MODELS_URL, headers=headers, timeout=10)
-        data = res.json().get("data", [])
-        
-        # Filter strictly for chat models only (exclude guards, classifiers, embeds, whisper)
-        blocked_keywords = ["guard", "whisper", "embed", "safeguard", "vision", "calibration"]
-        chat_models = [
-            m for m in data 
-            if not any(bad in m["id"].lower() for bad in blocked_keywords)
-        ]
-        return jsonify(chat_models)
-    except Exception:
-        return jsonify([{"id": DEFAULT_MODEL}, {"id": "llama-3.1-8b-instant"}])
+    return jsonify(VERIFIED_MODELS)
 
 @app.route("/history", methods=["GET"])
 def get_history():
@@ -102,8 +94,9 @@ def chat():
     user_msg = request.json.get("message", "").strip()
     selected_model = request.json.get("model") or DEFAULT_MODEL
     
-    # If a guard model slipped in, force default chat model
-    if "guard" in selected_model.lower() or not selected_model.strip():
+    # Enforce verified model
+    valid_ids = [m["id"] for m in VERIFIED_MODELS]
+    if selected_model not in valid_ids:
         selected_model = DEFAULT_MODEL
 
     if not user_msg:
