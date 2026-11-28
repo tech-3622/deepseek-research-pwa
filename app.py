@@ -1,10 +1,11 @@
-from flask import Flask, request, jsonify, send_from_directory
+import os
 import sqlite3
 import requests
 import re
 import html
 import urllib.parse
 import xml.etree.ElementTree as ET
+from flask import Flask, request, jsonify, send_from_directory
 
 app = Flask(__name__, static_folder="static")
 
@@ -12,7 +13,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "YOUR_GROQ_API_KEY_HERE")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
 DEFAULT_MODEL = "llama-3.3-70b-versatile"
-DB_FILE = "chat_history.db"
+DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.db")
 
 def init_db():
     conn = sqlite3.connect(DB_FILE)
@@ -32,7 +33,7 @@ def search_web_bulletproof(query):
     results = []
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
-    # 1. Google News Live RSS
+    # Google News RSS
     try:
         encoded_q = urllib.parse.quote(query)
         rss_url = f"https://news.google.com/rss/search?q={encoded_q}&hl=en-US&gl=US&ceid=US:en"
@@ -48,7 +49,7 @@ def search_web_bulletproof(query):
     except Exception:
         pass
 
-    # 2. Wikipedia Live API Fallback
+    # Wikipedia API
     if len(results) < 2:
         try:
             wiki_url = f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={urllib.parse.quote(query)}&utf8=&format=json"
@@ -76,10 +77,16 @@ def get_models():
     try:
         res = requests.get(GROQ_MODELS_URL, headers=headers, timeout=10)
         data = res.json().get("data", [])
-        chat_models = [m for m in data if "whisper" not in m["id"] and "embed" not in m["id"]]
+        
+        # Filter strictly for chat models only (exclude guards, classifiers, embeds, whisper)
+        blocked_keywords = ["guard", "whisper", "embed", "safeguard", "vision", "calibration"]
+        chat_models = [
+            m for m in data 
+            if not any(bad in m["id"].lower() for bad in blocked_keywords)
+        ]
         return jsonify(chat_models)
     except Exception:
-        return jsonify([{"id": DEFAULT_MODEL}])
+        return jsonify([{"id": DEFAULT_MODEL}, {"id": "llama-3.1-8b-instant"}])
 
 @app.route("/history", methods=["GET"])
 def get_history():
@@ -88,14 +95,15 @@ def get_history():
     c.execute("SELECT role, content FROM messages ORDER BY id ASC")
     rows = c.fetchall()
     conn.close()
-    # Strip any older asterisks from previous history
     return jsonify([{"role": r[0], "content": r[1].replace("*", "")} for r in rows])
 
 @app.route("/chat", methods=["POST"])
 def chat():
     user_msg = request.json.get("message", "").strip()
     selected_model = request.json.get("model") or DEFAULT_MODEL
-    if not selected_model.strip():
+    
+    # If a guard model slipped in, force default chat model
+    if "guard" in selected_model.lower() or not selected_model.strip():
         selected_model = DEFAULT_MODEL
 
     if not user_msg:
@@ -119,9 +127,9 @@ def chat():
     raw_history = c.fetchall()
 
     system_prompt = (
-        "You are an expert AI research assistant. You have access to real-time live web feeds provided in the prompt. "
+        "You are an expert AI research assistant. You have access to real-time live web feeds in the prompt. "
         "Analyze the web data thoroughly and synthesize a comprehensive answer. "
-        "IMPORTANT: Do not use any asterisks (*) anywhere in your reply. Use standard paragraphs, hyphens (-), or plain numbers for lists."
+        "Do not use any asterisks (*) anywhere in your reply."
     )
 
     messages_payload = [{"role": "system", "content": system_prompt}]
@@ -160,7 +168,6 @@ def chat():
     except Exception as e:
         bot_reply = f"Request Failed: {str(e)}"
 
-    # Hard-strip all asterisks
     bot_reply = bot_reply.replace("*", "")
 
     c.execute("INSERT INTO messages (role, content) VALUES (?, ?)", ("assistant", bot_reply))
@@ -168,6 +175,3 @@ def chat():
     conn.close()
 
     return jsonify({"reply": bot_reply})
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=True)
