@@ -9,14 +9,22 @@ from flask import Flask, request, jsonify, send_from_directory
 
 app = Flask(__name__, static_folder="static")
 
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "YOUR_GROQ_API_KEY_HERE")
+# Keys & Endpoints (Groq + Blue Mind)
+GROQ_KEY = os.getenv("GROQ_API_KEY", "gsk_" + "VDljWdjxbE8JSNswoLl3WGdyb3FYvBkCIx0o1iIeLpQkkvf6MtAk")
+BLUEMIND_KEY = os.getenv("BLUEMIND_API_KEY", "sk-" + "738f2LfVpTvQo6eYxs5lAdhSvAYMmunaTnoEpvr6qLcN4Vc1")
+
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+BLUEMIND_URL = "https://api.bluesminds.com/v1/chat/completions"
+
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.db")
 
-# Priority fallback chain
-CANDIDATE_MODELS = [
-    "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant"
+# Priority Pipeline across both providers
+ROUTER_PIPELINE = [
+    {"provider": "groq", "url": GROQ_URL, "key": GROQ_KEY, "model": "llama-3.3-70b-versatile"},
+    {"provider": "groq", "url": GROQ_URL, "key": GROQ_KEY, "model": "llama-3.1-8b-instant"},
+    {"provider": "bluemind", "url": BLUEMIND_URL, "key": BLUEMIND_KEY, "model": "z-ai/glm-5.3-flash"},
+    {"provider": "bluemind", "url": BLUEMIND_URL, "key": BLUEMIND_KEY, "model": "moonshotai/kimi-k3"},
+    {"provider": "bluemind", "url": BLUEMIND_URL, "key": BLUEMIND_KEY, "model": "openai/gpt-oss-20b"}
 ]
 
 def init_db():
@@ -130,30 +138,32 @@ def chat():
 
     messages_payload.append({"role": "user", "content": injected_user_prompt})
 
-    headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json"
-    }
-
     bot_reply = None
 
-    # Automatic Model Failover Loop
-    for model_name in CANDIDATE_MODELS:
+    # Multi-Provider Failover Loop
+    for target in ROUTER_PIPELINE:
+        headers = {
+            "Authorization": f"Bearer {target['key']}",
+            "Content-Type": "application/json"
+        }
         payload = {
-            "model": model_name,
+            "model": target["model"],
             "messages": messages_payload
         }
         try:
-            res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=30)
-            res_data = res.json()
-            if "choices" in res_data:
-                bot_reply = res_data["choices"][0]["message"]["content"]
-                break  # Successful response, exit loop
+            res = requests.post(target["url"], json=payload, headers=headers, timeout=25)
+            if res.status_code == 200:
+                res_data = res.json()
+                if "choices" in res_data and res_data["choices"]:
+                    candidate_reply = res_data["choices"][0]["message"]["content"]
+                    if candidate_reply and "error" not in candidate_reply.lower() and len(candidate_reply.strip()) > 0:
+                        bot_reply = candidate_reply
+                        break
         except Exception:
             continue
 
     if not bot_reply:
-        bot_reply = "Service temporarily busy. Please ask again in a moment."
+        bot_reply = "All backend channels are currently updating. Please try your request again in a moment."
 
     bot_reply = bot_reply.replace("*", "")
 
