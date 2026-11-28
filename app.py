@@ -11,13 +11,12 @@ app = Flask(__name__, static_folder="static")
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "YOUR_GROQ_API_KEY_HERE")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_MODEL = "llama-3.3-70b-versatile"
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.db")
 
-# Only include 100% verified, terms-free Groq chat models
-VERIFIED_MODELS = [
-    {"id": "llama-3.3-70b-versatile"},
-    {"id": "llama-3.1-8b-instant"}
+# Priority fallback chain
+CANDIDATE_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant"
 ]
 
 def init_db():
@@ -76,10 +75,6 @@ def index():
 def static_proxy(path):
     return send_from_directory("static", path)
 
-@app.route("/models", methods=["GET"])
-def get_models():
-    return jsonify(VERIFIED_MODELS)
-
 @app.route("/history", methods=["GET"])
 def get_history():
     conn = sqlite3.connect(DB_FILE)
@@ -92,13 +87,6 @@ def get_history():
 @app.route("/chat", methods=["POST"])
 def chat():
     user_msg = request.json.get("message", "").strip()
-    selected_model = request.json.get("model") or DEFAULT_MODEL
-    
-    # Enforce verified model
-    valid_ids = [m["id"] for m in VERIFIED_MODELS]
-    if selected_model not in valid_ids:
-        selected_model = DEFAULT_MODEL
-
     if not user_msg:
         return jsonify({"error": "Empty message"}), 400
 
@@ -146,20 +134,26 @@ def chat():
         "Authorization": f"Bearer {GROQ_API_KEY}",
         "Content-Type": "application/json"
     }
-    payload = {
-        "model": selected_model,
-        "messages": messages_payload
-    }
 
-    try:
-        res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=35)
-        res_data = res.json()
-        if "choices" in res_data:
-            bot_reply = res_data["choices"][0]["message"]["content"]
-        else:
-            bot_reply = f"Error: {res_data.get('error', {}).get('message', str(res_data))}"
-    except Exception as e:
-        bot_reply = f"Request Failed: {str(e)}"
+    bot_reply = None
+
+    # Automatic Model Failover Loop
+    for model_name in CANDIDATE_MODELS:
+        payload = {
+            "model": model_name,
+            "messages": messages_payload
+        }
+        try:
+            res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=30)
+            res_data = res.json()
+            if "choices" in res_data:
+                bot_reply = res_data["choices"][0]["message"]["content"]
+                break  # Successful response, exit loop
+        except Exception:
+            continue
+
+    if not bot_reply:
+        bot_reply = "Service temporarily busy. Please ask again in a moment."
 
     bot_reply = bot_reply.replace("*", "")
 
